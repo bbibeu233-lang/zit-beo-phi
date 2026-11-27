@@ -1,0 +1,264 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Zịt Rượt</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap">
+<style>
+/* Layout: one-screen game — canvas stage (16:9) centered, slide-1 text overlay, up/down pad below */
+:root {
+  --bg: #1d2b4a;
+  --sky: #ffb07a;
+  --road: #4a4f5c;
+  --lane: #f3e9d2;
+  --zit: #ffcf4a;
+  --accent: #ff5d73;
+  --ink: #ffffff;
+  --font: "Baloo 2", "Comic Sans MS", system-ui, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 12px;
+  user-select: none; -webkit-user-select: none;
+}
+.stage { position: relative; width: min(100%, 900px, calc((100vh - 150px) * 16 / 9)); aspect-ratio: 16 / 9; max-width: 100%; }
+canvas { width: 100%; height: 100%; display: block; border-radius: 14px; touch-action: manipulation; cursor: pointer; }
+.intro {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  padding-top: 4%; text-align: center; pointer-events: none;
+}
+.intro[hidden] { display: none; }
+.intro h1 { margin: 0; font-size: clamp(1.5rem, 5.5vw, 3rem); font-weight: 800; line-height: 1; text-shadow: 0 3px 0 rgba(0,0,0,0.25); }
+.intro p { margin: 4px 0 0; font-size: clamp(0.9rem, 2.4vw, 1.2rem); opacity: 0.9; }
+.start {
+  pointer-events: auto; position: absolute; right: 4%; bottom: 7%;
+  font: 800 clamp(1rem, 3vw, 1.4rem) var(--font); color: #fff; background: var(--accent);
+  border: 0; border-radius: 99px; padding: 8px 22px; cursor: pointer; box-shadow: 0 4px 0 #b83246;
+}
+.pad { display: flex; gap: 14px; }
+.pad[hidden] { display: none; }
+.pad button {
+  font: 800 1.2rem var(--font); color: var(--bg); background: var(--lane);
+  border: 0; border-radius: 16px; width: 120px; height: 64px; cursor: pointer; box-shadow: 0 4px 0 #b9ad92;
+  touch-action: manipulation;
+}
+.pad button:active { transform: translateY(3px); box-shadow: 0 1px 0 #b9ad92; }
+button:focus-visible { outline: 3px solid var(--zit); outline-offset: 3px; }
+.keys { margin: 0; font-size: 0.9rem; opacity: 0.65; text-align: center; }
+</style>
+
+<div class="stage">
+  <canvas id="c" aria-label="Màn chơi: chạy trốn Zịt"></canvas>
+  <div class="intro" id="intro">
+    <h1>Zịt đói rồi!</h1>
+    <p>Chạy đủ 18 giây trước khi bị Zịt ôm.</p>
+    <button class="start" id="toGame" type="button">Vào chơi ›</button>
+  </div>
+</div>
+<div class="pad" id="pad" hidden>
+  <button id="up" type="button" aria-label="Lên">▲ Lên</button>
+  <button id="down" type="button" aria-label="Xuống">▼ Xuống</button>
+</div>
+<p class="keys" id="keys" hidden>Máy tính: dùng phím ↑ ↓ hoặc W S</p>
+
+<script>
+const W = 800, H = 450, GOAL = 18;
+const LANES = [255, 330, 405];
+const PX = 300;
+const cv = document.getElementById("c"), g = cv.getContext("2d");
+function fit() {
+  const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  cv.width = Math.round(r.width * d); cv.height = Math.round(r.height * d);
+  g.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
+}
+addEventListener("resize", fit);
+
+let state = "intro", lane = 1, py = LANES[1], zy = LANES[1], zx = 95;
+let t = 0, last = 0, roadOff = 0, obs = [], spawnIn = 1, speed = 320, endT = 0;
+
+// ---------- drawing ----------
+function scene() {
+  const sky = g.createLinearGradient(0, 0, 0, 210);
+  sky.addColorStop(0, "#ff8f6b"); sky.addColorStop(1, "#ffd59a");
+  g.fillStyle = sky; g.fillRect(0, 0, W, 215);
+  g.fillStyle = "#fff3c4"; g.beginPath(); g.arc(640, 120, 42, 0, 7); g.fill();
+  g.fillStyle = "#7b5ea7";
+  for (let i = 0; i < 6; i++) {
+    const x = ((i * 170 - roadOff * 0.2) % 1020 + 1020) % 1020 - 110;
+    g.beginPath(); g.moveTo(x, 215); g.lineTo(x + 90, 130 + (i % 3) * 18); g.lineTo(x + 180, 215); g.fill();
+  }
+  g.fillStyle = "#5c9c4a"; g.fillRect(0, 205, W, 15);
+  g.fillStyle = "#4a4f5c"; g.fillRect(0, 218, W, H - 218);
+  g.fillStyle = "#f3e9d2";
+  [292, 368].forEach(y => {
+    for (let x = -((roadOff) % 80); x < W; x += 80) g.fillRect(x, y - 2, 44, 4);
+  });
+}
+function runner(x, y, tt, moving) {
+  const sw = moving ? Math.sin(tt * 18) : 0;
+  g.lineCap = "round"; g.strokeStyle = "#20304f"; g.lineWidth = 6;
+  g.beginPath(); g.moveTo(x, y - 30); g.lineTo(x + sw * 14, y); g.moveTo(x, y - 30); g.lineTo(x - sw * 14, y); g.stroke();
+  g.fillStyle = "#3fa7d6"; g.beginPath(); g.roundRect(x - 11, y - 62, 22, 34, 8); g.fill();
+  g.strokeStyle = "#f2c79b"; g.lineWidth = 5;
+  g.beginPath(); g.moveTo(x, y - 54); g.lineTo(x - sw * 16, y - 36); g.moveTo(x, y - 54); g.lineTo(x + sw * 16, y - 36); g.stroke();
+  g.fillStyle = "#f2c79b"; g.beginPath(); g.arc(x, y - 75, 13, 0, 7); g.fill();
+  g.fillStyle = "#20304f"; g.beginPath(); g.arc(x, y - 80, 13, Math.PI, 0); g.fill();
+  g.beginPath(); g.arc(x + 5, y - 75, 2, 0, 7); g.fill();
+  if (moving) { g.strokeStyle = "rgba(255,255,255,0.8)"; g.lineWidth = 2; g.beginPath(); g.arc(x - 6, y - 78, 3, 0, 7); g.stroke(); }
+}
+function zit(x, y, tt, chasing) {
+  const b = chasing ? Math.abs(Math.sin(tt * 8)) * 10 : Math.abs(Math.sin(tt * 2)) * 4;
+  const R = 74, cy = y - R - b;
+  g.fillStyle = "rgba(0,0,0,0.2)"; g.beginPath(); g.ellipse(x, y + 4, 70, 12, 0, 0, 7); g.fill();
+  g.fillStyle = "#e0a92e";
+  g.beginPath(); g.ellipse(x - 30, y - 6, 18, 10, 0, 0, 7); g.ellipse(x + 30, y - 6, 18, 10, 0, 0, 7); g.fill();
+  g.fillStyle = "#ffcf4a"; g.beginPath(); g.ellipse(x, cy, R + 8, R, 0, 0, 7); g.fill();
+  g.fillStyle = "#ffe08a"; g.beginPath(); g.ellipse(x + 8, cy + 18, R * 0.55, R * 0.45, 0, 0, 7); g.fill();
+  const wave = chasing ? Math.sin(tt * 12) * 12 : 0;
+  g.strokeStyle = "#ffcf4a"; g.lineWidth = 16; g.lineCap = "round";
+  g.beginPath(); g.moveTo(x + 60, cy); g.lineTo(x + 96, cy - 16 + wave); g.stroke();
+  g.beginPath(); g.moveTo(x - 64, cy); g.lineTo(x - 90, cy + 18 - wave); g.stroke();
+  g.fillStyle = "#fff"; g.beginPath(); g.arc(x + 14, cy - 26, 14, 0, 7); g.arc(x + 46, cy - 24, 12, 0, 7); g.fill();
+  g.fillStyle = "#20304f"; g.beginPath(); g.arc(x + 19, cy - 25, 6, 0, 7); g.arc(x + 50, cy - 23, 5, 0, 7); g.fill();
+  g.fillStyle = "#b83246"; g.beginPath(); g.ellipse(x + 34, cy + 4, 18, chasing ? 14 : 7, 0, 0, 7); g.fill();
+  if (chasing) { g.fillStyle = "#8fd3ff"; g.beginPath(); g.ellipse(x + 30, cy + 22 + (tt * 40 % 10), 4, 7, 0, 0, 7); g.fill(); }
+  g.fillStyle = "rgba(255,120,120,0.45)"; g.beginPath(); g.ellipse(x - 6, cy - 4, 12, 7, 0, 0, 7); g.ellipse(x + 62, cy - 2, 9, 6, 0, 0, 7); g.fill();
+  // name tag
+  const ty = cy - R - 26;
+  g.fillStyle = "#ff5d73"; g.beginPath(); g.roundRect(x - 34, ty - 18, 68, 32, 12); g.fill();
+  g.beginPath(); g.moveTo(x - 7, ty + 13); g.lineTo(x + 7, ty + 13); g.lineTo(x, ty + 22); g.fill();
+  g.fillStyle = "#fff"; g.font = "800 24px 'Baloo 2', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText("Zịt", x, ty - 1);
+}
+function obstacle(o) {
+  const x = o.x, y = LANES[o.lane];
+  if (o.k === 0) { // cone
+    g.fillStyle = "#ff7a1a"; g.beginPath(); g.moveTo(x - 18, y); g.lineTo(x, y - 46); g.lineTo(x + 18, y); g.fill();
+    g.fillStyle = "#fff"; g.fillRect(x - 10, y - 26, 20, 7);
+    g.fillStyle = "#c45a10"; g.fillRect(x - 22, y - 4, 44, 6);
+  } else if (o.k === 1) { // crate
+    g.fillStyle = "#b07a3c"; g.fillRect(x - 22, y - 42, 44, 42);
+    g.strokeStyle = "#7a4f20"; g.lineWidth = 4; g.strokeRect(x - 22, y - 42, 44, 42);
+    g.beginPath(); g.moveTo(x - 22, y - 42); g.lineTo(x + 22, y); g.stroke();
+  } else { // banana peel
+    g.fillStyle = "#ffe14d"; g.beginPath(); g.ellipse(x, y - 8, 18, 9, 0, 0, 7); g.fill();
+    g.beginPath(); g.ellipse(x - 14, y - 10, 12, 5, -0.6, 0, 7); g.ellipse(x + 14, y - 10, 12, 5, 0.6, 0, 7); g.fill();
+    g.fillStyle = "#7a5a10"; g.beginPath(); g.arc(x, y - 16, 3, 0, 7); g.fill();
+  }
+}
+function panel(title, sub, color) {
+  g.fillStyle = "rgba(20,28,50,0.72)"; g.fillRect(0, 0, W, H);
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillStyle = color; g.font = "800 64px 'Baloo 2', sans-serif"; g.fillText(title, W / 2, H / 2 - 30);
+  g.fillStyle = "#fff"; g.font = "700 26px 'Baloo 2', sans-serif"; g.fillText(sub, W / 2, H / 2 + 34);
+}
+function hud() {
+  const left = Math.max(0, GOAL - t);
+  g.fillStyle = "rgba(20,28,50,0.6)"; g.beginPath(); g.roundRect(W - 190, 16, 174, 46, 14); g.fill();
+  g.fillStyle = "#fff"; g.font = "800 26px 'Baloo 2', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(`Còn ${left.toFixed(1)}s`, W - 103, 40);
+  g.fillStyle = "rgba(255,255,255,0.3)"; g.fillRect(16, 26, 260, 12);
+  g.fillStyle = "#ffcf4a"; g.fillRect(16, 26, 260 * Math.min(1, t / GOAL), 12);
+}
+
+// ---------- game logic ----------
+function reset() {
+  lane = 1; py = zy = LANES[1]; zx = 95; t = 0; obs = []; spawnIn = 0.9; speed = 320; roadOff = 0;
+}
+function spawn() {
+  const lanes = [0, 1, 2].sort(() => Math.random() - 0.5);
+  const n = t > 5 && Math.random() < Math.min(0.75, 0.2 + t * 0.04) ? 2 : 1;
+  for (let i = 0; i < n; i++) obs.push({ lane: lanes[i], x: W + 40 + i * (Math.random() * 30), k: Math.floor(Math.random() * 3) });
+  spawnIn = Math.max(0.42, 1.25 - t * 0.05) * (0.8 + Math.random() * 0.4);
+}
+function move(d) { if (state === "play") lane = Math.max(0, Math.min(2, lane + d)); }
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000 || 0); last = now;
+  if (state === "play") {
+    t += dt;
+    speed = 320 + t * 26;
+    roadOff += speed * dt;
+    spawnIn -= dt; if (spawnIn <= 0) spawn();
+    obs.forEach(o => o.x -= speed * dt);
+    obs = obs.filter(o => o.x > -60);
+    py += (LANES[lane] - py) * Math.min(1, dt * 16);
+    zy += (py - zy) * Math.min(1, dt * 3);
+    zx = 95 + Math.sin(t * 1.3) * 12;
+    for (const o of obs) {
+      if (Math.abs(o.x - PX) < 28 && Math.abs(LANES[o.lane] - py) < 30) { state = "lose"; endT = t; beep(false); break; }
+    }
+    if (t >= GOAL) { state = "win"; beep(true); }
+  } else if (state === "lose") {
+    zx += (PX - 60 - zx) * Math.min(1, dt * 5);
+    zy += (py - zy) * Math.min(1, dt * 5);
+    t += dt * 0.0001;
+  }
+  draw(now / 1000);
+  requestAnimationFrame(frame);
+}
+function draw(clock) {
+  scene();
+  if (state === "intro") {
+    zit(230, 390, clock, false);
+    runner(400, 395, clock, false);
+    return;
+  }
+  obs.filter(o => LANES[o.lane] < py).forEach(obstacle);
+  const zFirst = zy < py;
+  if (zFirst) zit(zx, zy, clock, state === "play" || state === "lose");
+  runner(PX, py, clock, state === "play");
+  if (!zFirst) zit(zx, zy, clock, state === "play" || state === "lose");
+  obs.filter(o => LANES[o.lane] >= py).forEach(obstacle);
+  if (state === "play") hud();
+  if (state === "ready") panel("Chạm để bắt đầu", "Né chướng ngại vật bằng nút Lên / Xuống", "#ffcf4a");
+  if (state === "win") panel("Thoát rồi! 🎉", "Bạn chạy được 18 giây. Chạm để chơi lại", "#7dffb0");
+  if (state === "lose") panel("Bị Zịt ôm rồi!", `Trụ được ${endT.toFixed(1)}s / 18s. Chạm để chơi lại`, "#ff8b9b");
+}
+
+// ---------- sound ----------
+let ac;
+function beep(win) {
+  try {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+    const notes = win ? [523, 659, 784, 1046] : [392, 330, 262, 196];
+    notes.forEach((f, i) => {
+      const o = ac.createOscillator(), gn = ac.createGain(), s = ac.currentTime + i * 0.12;
+      o.type = "square"; o.frequency.value = f;
+      gn.gain.setValueAtTime(0.12, s); gn.gain.exponentialRampToValueAtTime(0.001, s + 0.11);
+      o.connect(gn); gn.connect(ac.destination); o.start(s); o.stop(s + 0.12);
+    });
+  } catch (e) {}
+}
+
+// ---------- input ----------
+const intro = document.getElementById("intro"), pad = document.getElementById("pad"), keys = document.getElementById("keys");
+document.getElementById("toGame").addEventListener("click", () => {
+  intro.hidden = true; pad.hidden = false; keys.hidden = false; reset(); state = "ready"; fit();
+});
+cv.addEventListener("pointerdown", () => {
+  if (state === "ready" || state === "win" || state === "lose") {
+    try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {}
+    reset(); state = "play";
+  }
+});
+document.getElementById("up").addEventListener("pointerdown", e => { e.preventDefault(); move(-1); });
+document.getElementById("down").addEventListener("pointerdown", e => { e.preventDefault(); move(1); });
+document.getElementById("up").addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); move(-1); } });
+document.getElementById("down").addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); move(1); } });
+addEventListener("keydown", e => {
+  if (["ArrowUp", "w", "W"].includes(e.key)) { e.preventDefault(); move(-1); }
+  if (["ArrowDown", "s", "S"].includes(e.key)) { e.preventDefault(); move(1); }
+  if (e.key === " " && state !== "play" && state !== "intro" && e.target === document.body) { e.preventDefault(); reset(); state = "play"; }
+});
+
+fit();
+document.fonts && document.fonts.ready.then(() => {});
+requestAnimationFrame(frame);
+</script>
+
+</body></html>
